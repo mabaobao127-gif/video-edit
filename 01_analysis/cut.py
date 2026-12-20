@@ -13,6 +13,30 @@ for a,b in zip(ws,ws[1:]):
         ce=q(a["e"]+K*0.55); keep.append((q(cs),ce)); cs=b["s"]-K*0.45
 keep.append((q(cs),q(END)))
 keep=[(a,b) for a,b in keep if b-a>0.02]
+# --- refine cut points with the real audio envelope: Whisper word times can end early
+#     (e.g. "我不知道" ended at 61.0s, Whisper said 60.39s). Never cut while she is still speaking.
+import numpy as _np, wave as _wave
+_w=_wave.open("audio16k.wav"); _sr=_w.getframerate()
+_x=_np.frombuffer(_w.readframes(_w.getnframes()),dtype=_np.int16).astype(_np.float32)/32768
+_hop=int(0.01*_sr); _n=len(_x)//_hop
+_env=20*_np.log10(_np.sqrt((_x[:_n*_hop].reshape(_n,_hop)**2).mean(1))+1e-9)
+_env=_np.convolve(_env,_np.ones(3)/3,"same")
+loud=lambda t: _env[min(_n-1,max(0,int(t*100)))]>-42
+ref=[]
+for i,(a,b) in enumerate(keep):
+    nxt=keep[i+1][0] if i+1<len(keep) else END
+    prv=ref[-1][1] if ref else START
+    e=b; k=0
+    while k<150 and e<nxt and (loud(e) or loud(e+0.03)): e+=0.01; k+=1
+    if k: e=min(nxt, e+0.12)          # breathe out after the last syllable
+    s=a; k=0
+    while k<80 and s>prv and loud(s-0.01): s-=0.01; k+=1
+    if k: s=max(prv, s-0.05)
+    s,e=q(s),q(e)
+    if ref and s<=ref[-1][1]+0.04: ref[-1]=(ref[-1][0],e)   # merge touching segments
+    else: ref.append((s,e))
+print("refined", len(keep), "->", len(ref), "segments")
+keep=ref
 # output timeline: cold open, title gap, main
 segs=[]; t=0.0
 segs.append({"src":[q(COLD[0]),q(COLD[1])],"out":0.0,"kind":"cold"}); t=q(COLD[1])-q(COLD[0])
@@ -30,10 +54,10 @@ subs=[]
 for p in ph:
     if COLD[0]<=p["s"]<=COLD[1]:
         subs.append({"s":m(p["s"],"cold"),"e":m(min(p["e"]+0.15,COLD[1]),"cold"),"text":p["text"],"src":p["s"],"cold":True})
-    subs.append({"s":m(p["s"]),"e":m(p["e"]+0.15),"text":p["text"],"src":p["s"]})
+    subs.append({"s":m(p["s"]),"e":m(p["e"]+0.35),"text":p["text"],"src":p["s"]})
 subs.sort(key=lambda x:x["s"])
 for a,b in zip(subs,subs[1:]):
-    if b["s"]-a["e"]<0.35: a["e"]=b["s"]-0.02  # chain closely
+    if b["s"]-a["e"]<0.8: a["e"]=b["s"]-0.02  # hold until the next line
 json.dump({"fps":FPS,"segments":segs,"mainStart":main_start,"total":round(total,3),"subs":subs},open("timeline.json","w"),ensure_ascii=False,indent=0)
 print("segments",len(keep),"main length",round(t-main_start,1),"total",round(total,1))
 # --- audio cut with 10ms fades
